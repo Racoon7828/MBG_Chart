@@ -25,11 +25,11 @@ namespace WindowsFormsApp1
         IMongoCollection<Music> collection;
 
         //db에서 받아온 값을 List에 저장
-        List<Music> melon_test;
-        List<Music> bugs_test;
-        List<Music> genie_test;
-        List<Music> temp_test;
-        List<Music> merge_test;
+        List<Music> melon_test = new List<Music>();
+        List<Music> bugs_test = new List<Music>();
+        List<Music> genie_test = new List<Music>();
+        List<Music> temp_test = new List<Music>();
+        List<Music> merge_test = new List<Music>();
 
         public Form1()
         {
@@ -47,17 +47,41 @@ namespace WindowsFormsApp1
             }
             this.dataGridView1.Columns["순위"].Frozen = true;
 
-            //시작시 기존db 삭제 이후 새로 크롤링하여 db저장
             client = new MongoClient();
             db = client.GetDatabase("Music");
 
+            SetButtonsEnabled(false);
+            this.Load += async (s, e) => await InitDataAsync();
+        }
+
+        private async Task InitDataAsync()
+        {
+            textBox1.Text = "로딩 중...";
             db.DropCollection("full");
             db.DropCollection("temp");
             db.DropCollection("last");
-            Melon();
-            Bugs();
-            Genie();
-            Merge();
+            try
+            {
+                await Task.Run(() => { Melon(); Bugs(); Genie(); Merge(); });
+                textBox1.Text = "로딩 완료";
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("데이터 로딩 실패: " + ex.Message);
+                textBox1.Text = "로딩 실패";
+            }
+            finally
+            {
+                SetButtonsEnabled(true);
+            }
+        }
+
+        private void SetButtonsEnabled(bool enabled)
+        {
+            IntegraBtn.Enabled = enabled;
+            MelonBtn.Enabled = enabled;
+            BugsBtn.Enabled = enabled;
+            GnineBtn.Enabled = enabled;
         }
 
         private void IntegraBtn_Click(object sender, EventArgs e)
@@ -113,21 +137,31 @@ namespace WindowsFormsApp1
             outForm.Show();
         }
 
-        private void resetBtn_Click(object sender, EventArgs e) //데이터 테이블 전체 초기화 이후 다시 크롤링 해서 DB 저장하는 버튼
+        private async void resetBtn_Click(object sender, EventArgs e) //데이터 테이블 전체 초기화 이후 다시 크롤링 해서 DB 저장하는 버튼
         {
             if (dataGridView1.DataSource != null)
-            {
                 dataGridView1.DataSource = (dataGridView1.DataSource as DataTable).Clone();
-            }
+
+            SetButtonsEnabled(false);
+            textBox1.Text = "로딩 중...";
             db.DropCollection("full");
             db.DropCollection("temp");
             db.DropCollection("last");
-
-            Melon();
-            Bugs();
-            Genie();
-            Merge();
-            MessageBox.Show("성공적으로 초기화 되었습니다.");
+            try
+            {
+                await Task.Run(() => { Melon(); Bugs(); Genie(); Merge(); });
+                MessageBox.Show("성공적으로 초기화 되었습니다.");
+                textBox1.Text = "로딩 완료";
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("초기화 실패: " + ex.Message);
+                textBox1.Text = "로딩 실패";
+            }
+            finally
+            {
+                SetButtonsEnabled(true);
+            }
         }
 
         private void showVidBtn_Click(object sender, EventArgs e) //선택한 노래를 재생하는 버튼
@@ -143,7 +177,11 @@ namespace WindowsFormsApp1
                 string singer = dataGridView1.CurrentRow.Cells[2].Value.ToString();
 
                 string videoID = takeVideoID.takeVideoId(title, singer);
-
+                if (string.IsNullOrEmpty(videoID))
+                {
+                    MessageBox.Show("영상을 찾을 수 없습니다.");
+                    return;
+                }
                 Form3 outForm = new Form3(videoID);
                 outForm.Show();
             }
@@ -184,56 +222,108 @@ namespace WindowsFormsApp1
 
         private void Melon() //멜론크롤링
         {
-            string Melon_url = "https://www.melon.com/chart/index.htm";
             HtmlWeb web = new HtmlWeb();
-            web.UserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/104.0.5112.79 Safari/537.36";
-            HtmlAgilityPack.HtmlDocument doc = web.Load(Melon_url);
+            web.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+            HtmlAgilityPack.HtmlDocument doc = web.Load("https://www.melon.com/chart/index.htm");
 
-            HtmlNodeCollection rankNode = doc.DocumentNode.SelectNodes("//td/div[@class='wrap t_center']/span[1]");
-            HtmlNodeCollection titleNode = doc.DocumentNode.SelectNodes("//div[@class='ellipsis rank01']/span/a");
-            HtmlNodeCollection singerNode = doc.DocumentNode.SelectNodes("//div[@class='ellipsis rank02']/span[@class='checkEllipsis']");
+            var rows = doc.DocumentNode.SelectNodes("//table//tr[.//a[contains(@href,'songId=')]]");
+            if (rows == null) throw new Exception("멜론 파싱 실패 - XPath 확인 필요");
 
             db.DropCollection("Melon");
-            Add_db("Melon", rankNode, titleNode, singerNode);
+            collection = db.GetCollection<Music>("Melon");
 
-            melon_test = collection.AsQueryable().ToList<Music>(); //크롤링한 결과를 melon_test에 저장
+            int rank = 1;
+            foreach (var row in rows)
+            {
+                var titleNode = row.SelectSingleNode(".//a[contains(@href,'songId=')]");
+                var singerNode = row.SelectSingleNode(".//a[contains(@href,'artistId=')]");
+                if (titleNode == null || singerNode == null) continue;
+
+                collection.InsertOne(new Music
+                {
+                    rank = rank.ToString(),
+                    title = CleanText(titleNode.InnerText),
+                    singer = singerNode.InnerText.Trim()
+                });
+                rank++;
+            }
+
+            melon_test = collection.AsQueryable().ToList<Music>();
         }
+
         private void Bugs() //벅스 크롤링
         {
-            string Bugs_url = "https://music.bugs.co.kr/chart/track/realtime/total?wl_ref=M_contents_03_01";
             HtmlWeb web = new HtmlWeb();
-            web.UserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/104.0.5112.79 Safari/537.36";
-            HtmlAgilityPack.HtmlDocument doc = web.Load(Bugs_url);
+            web.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+            HtmlAgilityPack.HtmlDocument doc = web.Load("https://music.bugs.co.kr/chart/track/realtime/total");
 
-            HtmlNodeCollection rankNode = doc.DocumentNode.SelectNodes("//div[@class='ranking']/strong");
-            HtmlNodeCollection titleNode = doc.DocumentNode.SelectNodes("//p[@class='title']/a");
-            HtmlNodeCollection singerNode = doc.DocumentNode.SelectNodes("//p[@class='artist']/a[1]");
+            var rows = doc.DocumentNode.SelectNodes("//tr[contains(@class,'list')]");
+            if (rows == null) throw new Exception("벅스 파싱 실패 - XPath 확인 필요");
 
             db.DropCollection("Bugs");
-            Add_db("Bugs", rankNode, titleNode, singerNode);
+            collection = db.GetCollection<Music>("Bugs");
 
-            bugs_test = collection.AsQueryable().ToList<Music>(); //크롤링한 결과를 bugs_test 저장
+            int rank = 1;
+            foreach (var row in rows)
+            {
+                var titleNode = row.SelectSingleNode(".//p[@class='title']/a");
+                var singerNode = row.SelectSingleNode(".//p[@class='artist']/a");
+                if (titleNode == null || singerNode == null) continue;
+
+                collection.InsertOne(new Music
+                {
+                    rank = rank.ToString(),
+                    title = CleanText(titleNode.InnerText),
+                    singer = singerNode.InnerText.Trim()
+                });
+                rank++;
+            }
+
+            bugs_test = collection.AsQueryable().ToList<Music>();
         }
 
         private void Genie() //지니 크롤링
         {
             db.DropCollection("Genie");
+            collection = db.GetCollection<Music>("Genie");
+
+            string dateStr = DateTime.Now.ToString("yyyyMMdd");
+            string hour = DateTime.Now.Hour.ToString("D2");
+            int rank = 1;
+
             for (int i = 1; i <= 2; i++)
             {
-                string Bugs_url = "https://www.genie.co.kr/chart/top200?ditc=D&ymd=20221204&hh=01&rtm=Y&pg=" + i;
+                string url = $"https://www.genie.co.kr/chart/top200?ditc=D&ymd={dateStr}&hh={hour}&rtm=Y&pg={i}";
                 HtmlWeb web = new HtmlWeb();
-                web.UserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/104.0.5112.79 Safari/537.36";
-                HtmlAgilityPack.HtmlDocument doc = web.Load(Bugs_url);
+                web.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+                HtmlAgilityPack.HtmlDocument doc = web.Load(url);
 
+                var items = doc.DocumentNode.SelectNodes("//tbody/tr[@class='list']");
+                if (items == null) continue;
 
-                HtmlNodeCollection ranknode = doc.DocumentNode.SelectNodes("//td[@class='number']");
-                HtmlNodeCollection titleNode = doc.DocumentNode.SelectNodes("//a[@class='title ellipsis']");
-                HtmlNodeCollection singerNode = doc.DocumentNode.SelectNodes("//tbody/tr[@class='list']/td[@class='info']/a[2]");
+                foreach (var item in items)
+                {
+                    var titleNode = item.SelectSingleNode(".//a[@class='title ellipsis']");
+                    var singerNode = item.SelectSingleNode(".//td[@class='info']/a[2]");
+                    if (titleNode == null || singerNode == null) continue;
 
-                Add_db("Genie", ranknode, titleNode, singerNode);
-
-                genie_test = collection.AsQueryable().ToList<Music>(); //크롤링한 결과를 genie_test 저장
+                    collection.InsertOne(new Music
+                    {
+                        rank = rank.ToString(),
+                        title = CleanText(titleNode.InnerText),
+                        singer = singerNode.InnerText.Trim()
+                    });
+                    rank++;
+                }
             }
+
+            if (rank == 1) throw new Exception("지니 파싱 실패 - XPath 확인 필요");
+            genie_test = collection.AsQueryable().ToList<Music>();
+        }
+
+        private string CleanText(string text)
+        {
+            return text.Trim().Replace("&#39;", "'").Replace("amp;", "").Replace("PROD. BY", "PROD.").ToUpper();
         }
 
         private void Viewer(List<Music> musics, int count) //dataGridView1에 보여주기위한 함수

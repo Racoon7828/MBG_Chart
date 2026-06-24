@@ -75,7 +75,11 @@ namespace WindowsFormsApp1
                 string singer = dataGridView1.CurrentRow.Cells[1].Value.ToString();
 
                 string videoID = takeVideoID.takeVideoId(title, singer);
-
+                if (string.IsNullOrEmpty(videoID))
+                {
+                    MessageBox.Show("영상을 찾을 수 없습니다.");
+                    return;
+                }
                 Form3 outForm = new Form3(videoID);
                 outForm.Show();
             }
